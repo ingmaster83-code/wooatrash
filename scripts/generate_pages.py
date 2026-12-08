@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """전국대형폐기물수거수수료정보 -> HTML 페이지 생성"""
 import json
+import re
+import shutil
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
@@ -547,7 +549,125 @@ def kakao_map_link(name, addr, lat, lng):
     return ""
 
 
-def gen_saleplace_sigungu_page(sido, sigungu, items):
+# ---- 판매소: 읍면동별 · 대형폐기물 스티커 판매처 페이지 ----
+MIN_DONG = 3
+
+
+def saleplace_dong(r):
+    for t in (r.get("지번주소") or "").split()[1:5]:
+        m = re.fullmatch(r"([가-힣]+\d*(?:읍|면|동)|[가-힣]+\d+가)(?:산?\d+(?:-\d+)?)?", t.strip(","))
+        if m:
+            return m.group(1)
+    for inner in re.findall(r"\(([^)]*)\)", r.get("도로명주소") or ""):
+        for part in re.split(r"[,\s]+", inner):
+            if re.fullmatch(r"[가-힣]{1,6}\d{0,2}동|[가-힣]{1,6}\d가", part):
+                return part
+    return ""
+
+
+def saleplace_chips(pairs):
+    style = "display:inline-block;padding:6px 12px;border:1px solid var(--border);border-radius:999px;background:white;font-size:.85rem;text-decoration:none;color:inherit;"
+    return ('<div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 20px;">'
+            + "".join(f'<a href="{u}" style="{style}">{n} <b style="color:var(--primary);">{c}</b></a>' for n, c, u in pairs)
+            + "</div>")
+
+
+def gen_saleplace_area_page(sido, sigungu, name, items, sticker_only, others, others_title):
+    place = f"{sigungu} {name}" if name else sigungu
+    what = "대형폐기물 스티커 판매처" if sticker_only else "종량제봉투 파는곳"
+    items = sorted(items, key=lambda x: x.get("판매소명", ""))
+    rows = []
+    for it in items:
+        addr = it.get("도로명주소", "") or it.get("지번주소", "")
+        link = kakao_map_link(it.get("판매소명", ""), addr, it.get("위도", ""), it.get("경도", ""))
+        mark = " (대형폐기물 스티커)" if it.get("대형폐기물스티커판매여부") == "Y" and not sticker_only else ""
+        cell = f'<a href="{link}" style="color:var(--primary);font-weight:600;">🗺️ 위치보기</a>' if link else "-"
+        rows.append(f'<tr><td style="padding:8px 6px;font-weight:600;">{it.get("판매소명", "")}{mark}</td>'
+                    f'<td style="padding:8px 6px;color:#374151;">{addr or "-"}</td>'
+                    f'<td style="padding:8px 6px;white-space:nowrap;">{cell}</td></tr>')
+    sticker = sum(it.get("대형폐기물스티커판매여부") == "Y" for it in items)
+    names = ", ".join(it.get("판매소명", "") for it in items[:5])
+    org = items[0].get("관리기관명", "")
+    if sticker_only:
+        lead = f"{sido} {place}에서 대형폐기물 스티커를 함께 판매하는 곳으로 등록된 판매소는 {len(items)}곳입니다. {names} 등이 있습니다."
+    else:
+        lead = f"{sido} {place}에 등록된 종량제봉투 판매소는 {len(items)}곳입니다. {names} 등이 있습니다."
+        if sticker:
+            lead += f" 이 중 {sticker}곳은 대형폐기물 스티커도 판매합니다."
+    faq = [("종량제봉투는 다른 지역 것도 쓸 수 있나요?", "원칙적으로 거주 시군구에서 판매하는 봉투를 사용합니다. 이사한 경우 남은 봉투의 사용 방법은 시군구 청소 담당 부서에 확인하세요."),
+           ("방문하면 바로 살 수 있나요?", "재고와 영업시간은 판매소마다 다릅니다. 특히 특수 규격 봉투나 대형폐기물 스티커는 방문 전에 확인하는 것이 좋습니다.")]
+    faq_html = "".join(f'<details style="margin-bottom:8px;"><summary style="font-weight:700;">{q}</summary><p style="color:#374151;">{a}</p></details>' for q, a in faq)
+    other_html = f'<h2 style="font-size:1.1rem;margin-top:24px;">{others_title}</h2>{saleplace_chips(others)}' if others else ""
+    leaf = name or "대형폐기물 스티커"
+    body = f"""
+<div style="max-width:1200px;margin:0 auto;padding:24px 20px 40px;display:flex;gap:24px;align-items:flex-start;">
+  <div style="flex:1;min-width:0;">
+  <nav style="font-size:.8rem;color:var(--text-muted);margin-bottom:16px;">
+    <a href="../../../index.html">홈</a> &rsaquo; <a href="../../index.html">봉투 판매소</a> &rsaquo; <a href="../../{sido}.html">{sido}</a> &rsaquo; <a href="../{sigungu}.html">{sigungu}</a> &rsaquo; <span>{leaf}</span>
+  </nav>
+  <h1 style="font-size:1.5rem;margin-bottom:8px;">{place} {what}</h1>
+  <p style="color:#374151;line-height:1.75;margin-bottom:6px;">{lead}</p>
+  <p style="color:var(--text-muted);font-size:.85rem;margin-bottom:12px;">관리기관: {org}</p>
+  {AD_BANNER}
+  <div class="fee-card" style="background:white;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.06);padding:20px;overflow-x:auto;">
+    <table style="width:100%;border-collapse:collapse;font-size:.88rem;">
+      <thead><tr style="border-bottom:2px solid var(--border);"><th style="text-align:left;padding:8px 6px;">판매소명</th><th style="text-align:left;padding:8px 6px;">주소</th><th style="text-align:left;padding:8px 6px;">위치</th></tr></thead>
+      <tbody>{"".join(rows)}</tbody>
+    </table>
+  </div>
+  {other_html}
+  <h2 style="font-size:1.1rem;margin-top:24px;">자주 묻는 질문</h2>
+  {faq_html}
+  </div>
+  {AD_SIDEBAR}
+</div>
+"""
+    leaf_file = name or "스티커"
+    title = f"{sido} {place} {what} {len(items)}곳 | 우아트래시"
+    desc = lead[:150]
+    keywords = f"{place} {what}, {name or sigungu} 쓰레기봉투 파는곳, {sigungu} 봉투 판매소"
+    canonical = f"{BASE_URL}/판매소/{sido}/{sigungu}/{leaf_file}.html"
+    return page_shell(title, desc, canonical, "../../../", body, keywords=keywords, source=SOURCE_SALEPLACE)
+
+
+def gen_saleplace_areas(sido, sigungu, items):
+    """시군구 아래 동·스티커 페이지를 만들고 (시군구 페이지에 넣을 링크 HTML, 상대경로 목록)을 돌려준다."""
+    out = SALEPLACE_DIR / sido / sigungu
+    if out.is_dir():
+        shutil.rmtree(out)
+    dongs = defaultdict(list)
+    for it in items:
+        d = saleplace_dong(it)
+        if d:
+            dongs[d].append(it)
+    dongs = {k: v for k, v in dongs.items() if len(v) >= MIN_DONG}
+    sticker = [it for it in items if it.get("대형폐기물스티커판매여부") == "Y"]
+    if len(sticker) < MIN_DONG or len(sticker) == len(items):
+        sticker = []
+    if not dongs and not sticker:
+        return "", []
+    out.mkdir(parents=True, exist_ok=True)
+    ranked = sorted(dongs, key=lambda k: (-len(dongs[k]), k))
+    paths = []
+    for d in ranked:
+        others = [(k, len(dongs[k]), f"{k}.html") for k in ranked if k != d][:40]
+        (out / f"{d}.html").write_text(
+            gen_saleplace_area_page(sido, sigungu, d, dongs[d], False, others, f"{sigungu} 다른 동네 판매소"), encoding="utf-8")
+        paths.append(f"{sido}/{sigungu}/{d}.html")
+    links = ""
+    if ranked:
+        links += f'<h2 style="font-size:1.05rem;margin:8px 0 0;">동네별 판매소</h2>' + saleplace_chips(
+            [(k, len(dongs[k]), f"{sigungu}/{k}.html") for k in ranked])
+    if sticker:
+        others = [(k, len(dongs[k]), f"{k}.html") for k in ranked][:40]
+        (out / "스티커.html").write_text(
+            gen_saleplace_area_page(sido, sigungu, "", sticker, True, others, f"{sigungu} 동네별 봉투 판매소"), encoding="utf-8")
+        paths.append(f"{sido}/{sigungu}/스티커.html")
+        links += saleplace_chips([("대형폐기물 스티커 판매처", len(sticker), f"{sigungu}/스티커.html")])
+    return links, paths
+
+
+def gen_saleplace_sigungu_page(sido, sigungu, items, area_links=""):
     items = sorted(items, key=lambda x: x.get("판매소명", ""))
 
     def map_cell(it):
@@ -571,12 +691,13 @@ def gen_saleplace_sigungu_page(sido, sigungu, items):
 <div style="max-width:1200px;margin:0 auto;padding:24px 20px 40px;display:flex;gap:24px;align-items:flex-start;">
   <div style="flex:1;min-width:0;">
   <nav style="font-size:.8rem;color:var(--text-muted);margin-bottom:16px;">
-    <a href="../../index.html">홈</a> &rsaquo; <a href="../index.html">봉투 판매소</a> &rsaquo; <a href="{sido}.html">{sido}</a> &rsaquo; <span>{sigungu}</span>
+    <a href="../../index.html">홈</a> &rsaquo; <a href="../index.html">봉투 판매소</a> &rsaquo; <a href="../{sido}.html">{sido}</a> &rsaquo; <span>{sigungu}</span>
   </nav>
   <h1 style="font-size:1.5rem;margin-bottom:6px;">{sido} {sigungu} 종량제봉투 판매소</h1>
   <p style="color:var(--text-muted);font-size:.9rem;margin-bottom:6px;">관리기관: {manage_org} · 총 {len(items)}곳{f' (대형폐기물 스티커 동시 판매 {sticker_count}곳)' if sticker_count else ''}</p>
   <input type="text" id="filterInput" placeholder="판매소명 또는 주소로 검색" oninput="filterRows()" style="width:100%;padding:10px 14px;border:1px solid var(--border);border-radius:10px;font-size:.9rem;margin:12px 0 16px;box-sizing:border-box;">
   {AD_BANNER}
+  {area_links}
   <div class="fee-card" style="background:white;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.06);padding:20px;overflow-x:auto;">
     <table id="saleTable" style="width:100%;border-collapse:collapse;font-size:.88rem;">
       <thead><tr style="border-bottom:2px solid var(--border);">
@@ -873,7 +994,7 @@ def gen_recycle_hub_page(sido_map):
     return page_shell(title, desc, canonical, "../", body, keywords=keywords, source=SOURCE_RECYCLE)
 
 
-def gen_sitemap(sido_map, envlp_sido_map=None, saleplace_sido_map=None, recycle_sido_map=None):
+def gen_sitemap(sido_map, envlp_sido_map=None, saleplace_sido_map=None, recycle_sido_map=None, area_paths=()):
     urls = [f"  <url><loc>{BASE_URL}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>"]
     for sido, sgs in sido_map.items():
         urls.append(f"  <url><loc>{BASE_URL}/지역/{sido}.html</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>")
@@ -897,6 +1018,8 @@ def gen_sitemap(sido_map, envlp_sido_map=None, saleplace_sido_map=None, recycle_
             urls.append(f"  <url><loc>{BASE_URL}/재활용센터/{sido}.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>")
             for sg in sgs:
                 urls.append(f"  <url><loc>{BASE_URL}/재활용센터/{sido}/{sg}.html</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>")
+    for p in area_paths:
+        urls.append(f"  <url><loc>{BASE_URL}/판매소/{p}</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>")
     xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + "\n".join(urls) + "\n</urlset>\n"
     (DOCS_DIR / "sitemap.xml").write_text(xml, encoding="utf-8")
 
@@ -948,6 +1071,7 @@ def main():
     saleplace_records = load_saleplace_records()
     print(f"{len(saleplace_records)}건 로드 (종량제봉투 판매소)")
     saleplace_sido_map = {}
+    saleplace_area_paths = []
     if saleplace_records:
         saleplace_by_sido_sigungu = defaultdict(lambda: defaultdict(list))
         for r in saleplace_records:
@@ -963,8 +1087,10 @@ def main():
             (SALEPLACE_DIR / f"{sido}.html").write_text(gen_saleplace_sido_page(sido, sorted(sgs.keys())), encoding="utf-8")
             generated += 1
             for sg, items in sgs.items():
-                (sido_dir / f"{sg}.html").write_text(gen_saleplace_sigungu_page(sido, sg, items), encoding="utf-8")
-                generated += 1
+                links, paths = gen_saleplace_areas(sido, sg, items)
+                (sido_dir / f"{sg}.html").write_text(gen_saleplace_sigungu_page(sido, sg, items, links), encoding="utf-8")
+                saleplace_area_paths.extend(paths)
+                generated += 1 + len(paths)
 
     recycle_records = load_recycle_records()
     print(f"{len(recycle_records)}건 로드 (재활용센터)")
@@ -987,7 +1113,7 @@ def main():
                 (sido_dir / f"{sg}.html").write_text(gen_recycle_sigungu_page(sido, sg, items), encoding="utf-8")
                 generated += 1
 
-    gen_sitemap(sido_map, envlp_sido_map, saleplace_sido_map, recycle_sido_map)
+    gen_sitemap(sido_map, envlp_sido_map, saleplace_sido_map, recycle_sido_map, saleplace_area_paths)
     print(f"총 {generated}개 페이지 생성 완료")
 
 
