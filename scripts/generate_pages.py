@@ -84,6 +84,7 @@ HEADER_TMPL = """<header class="site-header">
     <nav class="header-nav">
       <a href="{root}index.html">홈</a>
       <a href="{root}index.html#region">지역별</a>
+      <a href="{root}품목/index.html">품목별 수수료</a>
       <a href="{root}봉투/index.html">종량제봉투 가격</a>
       <a href="{root}판매소/index.html">봉투 판매소</a>
       <a href="{root}재활용센터/index.html">재활용센터</a>
@@ -1114,6 +1115,10 @@ def main():
                 generated += 1
 
     gen_sitemap(sido_map, envlp_sido_map, saleplace_sido_map, recycle_sido_map, saleplace_area_paths)
+    import sys
+    sys.modules.setdefault("generate_pages", sys.modules[__name__])
+    import add_item_pages
+    generated += add_item_pages.run()
     print(f"총 {generated}개 페이지 생성 완료")
 
 
