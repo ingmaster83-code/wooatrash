@@ -4,6 +4,7 @@
 /품목/index.html                  : 품목 전체 목록(구분별)
 /품목/{품목}.html                 : 전국 지자체별 수수료 비교
 /품목/{품목}/{시도}.html          : 시도 안 시군구별 비교 (3곳 이상)
+/지역/{시도}/{시군구}/{품목}.html : 시군구별 품목 수수료 (지자체 10곳 이상 등록 품목)
 지역(시군구) 페이지의 품목명에서 품목 페이지로 연결한다.
 """
 import re
@@ -17,6 +18,8 @@ import generate_pages as g
 OUT = g.DOCS_DIR / "품목"
 MIN_SG = 4       # 품목 페이지를 만드는 최소 지자체 수
 MIN_SIDO_SG = 3  # 품목×시도 페이지 최소 시군구 수
+LOCAL_MIN_SG = 10  # 시군구×품목 페이지를 만드는 품목의 최소 지자체 수
+LOCAL = set()      # (시도, 시군구, 품목) — 시군구×품목 페이지가 있는 조합
 
 CAT_NOTE = {
     "가전제품류": "냉장고·세탁기·TV·에어컨 같은 가전제품은 제조사·판매점의 폐가전 무상방문수거 서비스를 먼저 확인하세요. 무상수거 대상이면 수수료 없이 처리할 수 있습니다.",
@@ -48,6 +51,14 @@ def fee_range(items):
     return won(v[0]) if v[0] == v[-1] else f"{won(v[0])} ~ {won(v[-1])}"
 
 
+def item_href(it, prefix):
+    """prefix: docs 루트까지의 상대경로. 시군구×품목 페이지가 있으면 그쪽으로."""
+    sido, sg, name = it["시도명"], it["시군구명"], norm(it["대형폐기물명"])
+    if (sido, sg, name) in LOCAL:
+        return f"{prefix}지역/{quote(sido)}/{quote(sg)}/{quote(name)}.html"
+    return f"{prefix}지역/{quote(sido)}/{quote(sg)}.html"
+
+
 def table(rows_html):
     return ('<div style="background:#fff;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.06);padding:20px;margin-bottom:16px;overflow-x:auto;">'
             '<table style="width:100%;border-collapse:collapse;font-size:.9rem;"><thead><tr style="border-bottom:2px solid var(--border);">'
@@ -77,7 +88,7 @@ def rows_for(items, with_sido):
     out = []
     for it in sorted(items, key=lambda x: (x["시도명"], x["시군구명"], fee_num(x))):
         label = f'{g.SIDO_SHORT.get(it["시도명"], it["시도명"])} {it["시군구명"]}' if with_sido else it["시군구명"]
-        link = f'<a href="../지역/{quote(it["시도명"])}/{quote(it["시군구명"])}.html">{label}</a>'
+        link = f'<a href="{item_href(it, "../")}">{label}</a>'
         out.append(f'<tr><td style="padding:6px 4px;">{link}</td><td style="padding:6px 4px;">{it.get("대형폐기물규격") or "-"}</td>'
                    f'<td style="text-align:right;font-weight:700;color:var(--primary);padding:6px 4px;">{g.fee_display(it)}</td></tr>')
     return "".join(out)
@@ -86,7 +97,7 @@ def rows_for(items, with_sido):
 def rows_for_sido(items):
     out = []
     for it in sorted(items, key=lambda x: (x["시군구명"], fee_num(x))):
-        link = f'<a href="../../지역/{quote(it["시도명"])}/{quote(it["시군구명"])}.html">{it["시군구명"]}</a>'
+        link = f'<a href="{item_href(it, "../../")}">{it["시군구명"]}</a>'
         out.append(f'<tr><td style="padding:6px 4px;">{link}</td><td style="padding:6px 4px;">{it.get("대형폐기물규격") or "-"}</td>'
                    f'<td style="text-align:right;font-weight:700;color:var(--primary);padding:6px 4px;">{g.fee_display(it)}</td></tr>')
     return "".join(out)
@@ -122,7 +133,7 @@ def item_page(name, cat, items, sido_pages):
         lst = by_sido[sido]
         more = f' <a href="{quote(name)}/{quote(sido)}.html" style="font-size:.8rem;">전체 보기 →</a>' if sido in sido_pages else ""
         sections.append(f'<h2 style="font-size:1.05rem;margin:16px 0 8px;">{sido} {name} 수수료 ({len({i["시군구명"] for i in lst})}곳){more}</h2>'
-                        + table(rows_for(lst[:60], False)).replace('href="../지역/', 'href="../지역/'))
+                        + table(rows_for(lst[:60], False)))
     inner = f"""<nav style="font-size:.8rem;color:var(--text-muted);margin-bottom:16px;"><a href="../index.html">홈</a> &rsaquo; <a href="index.html">품목별</a> &rsaquo; <span>{name}</span></nav>
   <h1 style="font-size:1.5rem;margin-bottom:6px;">{name} 대형폐기물 수수료 · 지자체별 비교</h1>
   <p style="line-height:1.8;margin:12px 0 20px;">{text}</p>
@@ -149,6 +160,105 @@ def sido_page(name, cat, sido, items):
     desc = f"{sido} {len(sgs)}개 시군구의 {name} 대형폐기물 스티커 가격 비교. {text}"[:155]
     return shell(title, desc, f"{g.BASE_URL}/품목/{quote(name)}/{quote(sido)}.html", "../../", inner,
                  f"{sido} {name} 폐기물, {sido} {name} 버리는 법, {sido} {name} 대형폐기물 스티커")
+
+
+def median_paid(items):
+    v = [fee_num(i) for i in items if fee_num(i) > 0]
+    return int(statistics.median(v)) if v else 0
+
+
+def compare(label, mine, other):
+    if not mine or not other:
+        return ""
+    if mine == other:
+        return f"{label} 중간값({won(other)})과 같습니다."
+    diff = abs(mine - other)
+    return f"{label} 중간값({won(other)})보다 {diff:,}원 {'높습니다' if mine > other else '낮습니다'}."
+
+
+def local_page(sido, sg, name, cat, items, sido_items, nat_items, other_items):
+    root = "../../../"
+    short = g.SIDO_SHORT.get(sido, sido)
+    med = median_paid(items)
+    text = f"{sido} {sg}의 {name} 대형폐기물 수수료는 {len(items)}개 규격이 등록돼 있으며 {fee_range(items)}입니다."
+    c1 = compare(f"같은 {sido}의", med, median_paid(sido_items))
+    c2 = compare("전국", med, median_paid(nat_items))
+    if med and (c1 or c2):
+        text += f" 이 지역 규격의 중간값은 {won(med)}으로, "
+        text += " ".join(x for x in (c1, c2) if x)
+    rows = "".join(f'<tr><td style="padding:6px 4px;">{name}</td><td style="padding:6px 4px;">{i.get("대형폐기물규격") or "-"}</td>'
+                   f'<td style="text-align:right;font-weight:700;color:var(--primary);padding:6px 4px;">{g.fee_display(i)}</td></tr>'
+                   for i in sorted(items, key=fee_num))
+    tbl = table(rows).replace(">지자체<", ">품목<")
+    org = items[0].get("관리기관명", "")
+    ref = items[0].get("데이터기준일자", "")
+    sale = ""
+    if (g.SALEPLACE_DIR / sido / f"{sg}.html").exists():
+        sale = f'<p style="margin:12px 0;"><a href="{root}판매소/{quote(sido)}/{quote(sg)}.html">🏪 {sg} 스티커·종량제봉투 판매소 찾기 →</a></p>'
+    by_sg = defaultdict(list)
+    for i in sido_items:
+        if i["시군구명"] != sg:
+            by_sg[i["시군구명"]].append(i)
+    near = ""
+    if by_sg:
+        near_rows = "".join(f'<tr><td style="padding:6px 4px;"><a href="{item_href(l[0], root)}">{n}</a></td><td style="text-align:right;padding:6px 4px;">{fee_range(l)}</td></tr>'
+                            for n, l in sorted(by_sg.items()))
+        near = (f'<h2 style="font-size:1.05rem;margin:22px 0 8px;">{sido} 다른 지역 {name} 수수료</h2>'
+                '<div style="background:#fff;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.06);padding:16px;overflow-x:auto;">'
+                f'<table style="width:100%;border-collapse:collapse;font-size:.9rem;">{near_rows}</table></div>')
+    more = ""
+    if other_items:
+        more = (f'<h2 style="font-size:1.05rem;margin:22px 0 8px;">{sg} 다른 품목 수수료</h2>'
+                + chips([(f"{quote(n)}.html", f"{n} {r}") for n, r in other_items]))
+    inner = f"""<nav style="font-size:.8rem;color:var(--text-muted);margin-bottom:16px;"><a href="{root}index.html">홈</a> &rsaquo; <a href="../../{quote(sido)}.html">{sido}</a> &rsaquo; <a href="../{quote(sg)}.html">{sg}</a> &rsaquo; <span>{name}</span></nav>
+  <h1 style="font-size:1.5rem;margin-bottom:6px;">{sg} {name} 대형폐기물 수수료</h1>
+  <p style="line-height:1.8;margin:12px 0 20px;">{text}</p>
+  {g.AD_BANNER}
+  {tbl}
+  <p style="font-size:.85rem;color:var(--text-muted);">관리기관: {org}{' · 데이터 기준일 ' + ref if ref else ''}</p>
+  {sale}
+  <p style="font-size:.9rem;line-height:1.7;">{CAT_NOTE.get(cat, '')} 배출 전에는 {sg}의 신청 방법(온라인·전화·판매소 스티커)을 확인하고, 신고한 규격과 실제 물건이 다르면 수거되지 않을 수 있습니다.</p>
+  {near}
+  {more}
+  <p style="margin-top:16px;"><a href="{root}품목/{quote(name)}.html">전국 {name} 수수료 비교 →</a> · <a href="../{quote(sg)}.html">{sg} 전체 품목 보기 →</a></p>"""
+    title = f"{short} {sg} {name} 폐기물 스티커 가격 {g.TODAY[:4]} | 우아트래시"
+    desc = f"{sido} {sg} {name} 대형폐기물 배출 수수료. {text}"[:155]
+    return shell(title, desc, f"{g.BASE_URL}/지역/{quote(sido)}/{quote(sg)}/{quote(name)}.html", root, inner,
+                 f"{sg} {name} 폐기물 스티커, {sg} {name} 버리는 법, {sg} {name} 대형폐기물 가격")
+
+
+def build_local(hubs):
+    """시군구×품목 페이지 생성"""
+    combos = defaultdict(list)
+    by_sido_name = defaultdict(list)
+    nat = {}
+    for name, (cat, items) in hubs.items():
+        if len({(i["시도명"], i["시군구명"]) for i in items}) < LOCAL_MIN_SG:
+            continue
+        nat[name] = (cat, items)
+        for i in items:
+            combos[(i["시도명"], i["시군구명"], name)].append(i)
+            by_sido_name[(i["시도명"], name)].append(i)
+    LOCAL.clear()
+    LOCAL.update(combos)
+    popular = {n: len({(i["시도명"], i["시군구명"]) for i in v[1]}) for n, v in nat.items()}
+    by_sg = defaultdict(list)
+    for (sido, sg, name) in combos:
+        by_sg[(sido, sg)].append(name)
+    urls = []
+    for (sido, sg), names in by_sg.items():
+        names.sort(key=lambda n: (-popular[n], n))
+        out = g.REGION_DIR / sido / sg
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir(parents=True)
+        for idx, name in enumerate(names):
+            others = [(names[(idx + k) % len(names)]) for k in range(1, min(16, len(names) - 1) + 1)]
+            other_items = [(n, fee_range(combos[(sido, sg, n)])) for n in others]
+            html = local_page(sido, sg, name, nat[name][0], combos[(sido, sg, name)], by_sido_name[(sido, name)], nat[name][1], other_items)
+            (out / f"{name}.html").write_text(html, encoding="utf-8")
+            urls.append(f"{g.BASE_URL}/지역/{quote(sido)}/{quote(sg)}/{quote(name)}.html")
+    return urls
 
 
 def index_page(hubs):
@@ -183,6 +293,7 @@ def run():
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
+    local_urls = build_local(hubs)  # 품목 페이지의 링크가 LOCAL 을 쓰므로 먼저
     urls, n = [f"{g.BASE_URL}/품목/index.html"], 1
     (OUT / "index.html").write_text(index_page(hubs), encoding="utf-8")
     for name, (cat, items) in hubs.items():
@@ -198,18 +309,24 @@ def run():
             (OUT / name / f"{s}.html").write_text(sido_page(name, cat, s, by_sido[s]), encoding="utf-8")
             urls.append(f"{g.BASE_URL}/품목/{quote(name)}/{quote(s)}.html")
             n += 1
-    # 시군구 페이지의 품목명 → 품목 페이지 링크
+    # 시군구 페이지의 품목명 → 시군구×품목 페이지(없으면 전국 품목 페이지) 링크
     for p in g.REGION_DIR.glob("*/*.html"):
         t = p.read_text(encoding="utf-8")
-        if re.search(r'href="\.\./\.\./품목/(?!index)', t):
+        if "data-item-link" in t:
             continue
+        sido, sg = p.parent.name, p.stem
 
         def sub(m):
             nm = m.group(1)
-            return f"<td><a href=\"../../품목/{quote(norm(nm))}.html\">{nm}</a></td>" if norm(nm) in hubs else m.group(0)
+            key = norm(nm)
+            if (sido, sg, key) in LOCAL:
+                return f'<td><a data-item-link href="{quote(sg)}/{quote(key)}.html">{nm}</a></td>'
+            return f'<td><a data-item-link href="../../품목/{quote(key)}.html">{nm}</a></td>' if key in hubs else m.group(0)
         t2 = re.sub(r"<td>([^<]+)</td>(?=\s*<td>)", sub, t)
         if t2 != t:
             p.write_text(t2, encoding="utf-8")
+    urls += local_urls
+    n += len(local_urls)
     sm = g.DOCS_DIR / "sitemap.xml"
     s = sm.read_text(encoding="utf-8")
     add = "\n".join(f"  <url><loc>{u}</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>" for u in urls)

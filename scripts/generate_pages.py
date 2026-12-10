@@ -193,7 +193,7 @@ def gen_sigungu_page(sido, sigungu, items):
 <div style="max-width:1200px;margin:0 auto;padding:24px 20px 40px;display:flex;gap:24px;align-items:flex-start;">
   <div style="flex:1;min-width:0;">
   <nav style="font-size:.8rem;color:var(--text-muted);margin-bottom:16px;">
-    <a href="../index.html">홈</a> &rsaquo; <a href="{slug_sido}.html">{sido}</a> &rsaquo; <span>{sigungu}</span>
+    <a href="../../index.html">홈</a> &rsaquo; <a href="../{slug_sido}.html">{sido}</a> &rsaquo; <span>{sigungu}</span>
   </nav>
   <h1 style="font-size:1.5rem;margin-bottom:6px;">{sido} {sigungu} 대형폐기물 수수료</h1>
   <p style="color:var(--text-muted);font-size:.9rem;margin-bottom:20px;">관리기관: {manage_org} · 품목 {len(items)}개</p>
